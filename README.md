@@ -8,7 +8,7 @@
     </div>
     Turn Any Website Into A Structured API
 </h3>
-<p align="center"><b>English</b> | <a href="./README.zh-CN.md">简体中文</a></p>
+<p align="center"><a href="https://github.com/getmaxun/maxun/blob/develop/README.md">English</a> • <a href="./README.zh-CN.md">简体中文</a> • <a href="./README.zh-TW.md">繁體中文</a> • <a href="./README.ja.md">日本語</a></p>
 
 <p align="center">
 The open-source web data platform for real-time web scraping, crawling, search, monitoring and AI data extraction.
@@ -30,6 +30,17 @@ The open-source web data platform for real-time web scraping, crawling, search, 
 <table>
 <tr>
 <td width="20%" align="center" valign="middle">
+<a href="https://www.ippeak.com/?utm_t=1&utm_i=225">
+  <img src="https://github.com/user-attachments/assets/86174be3-99e5-4e0e-8b00-bb4f8da08a46" alt="IPPeak" width="240" height="130">
+</a>
+</td>
+<td width="80%" valign="middle">
+<a href="https://www.ippeak.com/?utm_t=1&utm_i=225"><strong>IPPeak</strong></a> offers access to 80M+ real residential IPs and four proxy solutions: Premium Residential, Core Residential, Unlimited Residential and ISP Proxies. Residential proxies start at just $0.49/GB, with precise country/region and ASN targeting. Unlimited Residential Proxies start at $8/hour, providing flexible solutions for diverse business needs. <strong>Discount:</strong> <code>Maxun10</code> - 10% OFF Premium Basic
+</td>
+</tr>
+    
+<tr>
+<td width="20%" align="center" valign="middle">
 <a href="https://www.webshare.io/?referral_code=wwhk524ynls2">
   <img src="https://github.com/user-attachments/assets/c3a60969-a8f8-4d2c-acef-22bee80c2484" alt="Webshare" width="240" height="130">
 </a>
@@ -39,16 +50,6 @@ The open-source web data platform for real-time web scraping, crawling, search, 
 </td>
 </tr>
 
-<tr>
-<td width="20%" align="center" valign="middle">
-<a href="https://www.swiftproxy.net/?ref=maxun">
-  <img src="https://github.com/user-attachments/assets/a1d2309b-d3bd-45e6-8760-ce1f8dcd18b9" alt="Swiftproxy" width="240" height="130">
-</a>
-</td>
-<td width="80%" valign="middle">
-<a href="https://www.swiftproxy.net/?ref=maxun"><strong>Swiftproxy</strong></a> provides 90M+ residential IPs across 220+ locations worldwide, helping Maxun users scrape websites, access geo-restricted content, and collect web data across different regions. Supports rotating and static residential proxies, HTTP(S), and SOCKS5. <strong>Free testing available. </strong><strong>Discount:</strong> <code>PROXY90</code> - 10% off.
-</td>
-</tr>
 
 <tr>
 <td width="20%" align="center" valign="middle">
@@ -113,11 +114,11 @@ The open-source web data platform for real-time web scraping, crawling, search, 
 - **[Extract](https://docs.maxun.dev/category/extract)** – Extract structured data from any website by emulating real user behavior.
    * **[Recorder Mode](https://docs.maxun.dev/robot/extract/robot-actions)** – Record browser actions and turn them into reusable extraction robots.
    * **[AI Mode](https://docs.maxun.dev/robot/extract/llm-extraction)** – Describe what you need in natural language and extract it with AI.
-- **[Scrape](https://docs.maxun.dev/robot/scrape/scrape-robots)** – Convert full webpages into Markdown, HTML and capture screenshots.
+- **[Scrape](https://docs.maxun.dev/robot/scrape)** – Convert full webpages into Markdown, HTML and capture screenshots.
 - **[Crawl](https://docs.maxun.dev/robot/crawl/crawl-introduction)** – Crawl entire websites and extract content across pages.
 - **[Agent](https://docs.maxun.dev/robot/agent)** – Extract data from websites with AI that autonomously discovers where the data lives.
 - **[Search](https://docs.maxun.dev/robot/search/search-introduction)** – Search the web and extract results with time-based filters.
-- **[Monitoring](https://docs.maxun.dev/robot/monitoring)** – Track websites over time, detect changes, and get notified when they occur.
+- **[Monitoring](https://docs.maxun.dev/monitoring)** – Track websites over time, detect changes, and get notified when they occur.
 - **[Document Extraction & Parsing](https://docs.maxun.dev/robot/document)** – Extract and parse structured data from documents.
 
 ## How To Use Maxun

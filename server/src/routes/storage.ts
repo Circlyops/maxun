@@ -31,10 +31,13 @@ import {
 import { MAX_FILE_SIZE_BYTES } from '../workflow-management/classes/DocumentInterpreter';
 import { createDocumentRobotRecord } from '../utils/document/createDocumentRobotRecord';
 import { createDocumentParseRobotRecord } from '../utils/document/createDocumentParseRobotRecord';
-import { normalizeRobotUrl, normalizeWorkflowUrls, applyWorkflowLimits } from '../utils/robot-updates';
+import { normalizeRobotUrl, normalizeAndValidateRobotUrl, normalizeWorkflowUrls, applyWorkflowLimits } from '../utils/robot-updates';
+import { validateNavigationUrl } from '../utils/navigation-guard';
 import { normalizeDocumentMimeType } from '../utils/document/documentFile';
 import { validateRequiredLlmConfig, formatsRequireLlm, readLlmConfig } from '../utils/llm-config-validation';
+import { validateScrapeOptions, validateConfigScrapeOptions, validateWorkflowScrapeOptions, checkWorkflowPageWaitBudget, validationErrorBody } from '../utils/scrapeOptions';
 import { findPreviousSuccessfulRun, serializeCapturedText } from '../utils/run-comparison';
+import { validateCrawlOptions, validateWorkflowCrawlOptions } from '../utils/crawl-options';
 
 export const router = Router();
 
@@ -422,8 +425,9 @@ router.put('/recordings/:id', requireSignIn, async (req: AuthenticatedRequest, r
     const { name, limits, credentials, targetUrl, workflow: incomingWorkflow, formats, compareRuns, promptLlmProvider, promptLlmModel, promptLlmApiKey, promptLlmBaseUrl } = req.body;
 
     const hasLlmUpdate = 'promptLlmProvider' in req.body || 'promptLlmModel' in req.body || 'promptLlmApiKey' in req.body || 'promptLlmBaseUrl' in req.body;
-    if (!name && !limits && !credentials && !targetUrl && !incomingWorkflow && formats === undefined && compareRuns === undefined && !hasLlmUpdate) {
-      return res.status(400).json({ error: 'Either "name", "limits", "credentials", "target_url", "workflow", "formats" or LLM config must be provided.' });
+    const hasScrapeOptionsUpdate = 'scrapeOptions' in req.body;
+    if (!name && !limits && !credentials && !targetUrl && !incomingWorkflow && formats === undefined && compareRuns === undefined && !hasLlmUpdate && !hasScrapeOptionsUpdate) {
+      return res.status(400).json({ error: 'Either "name", "limits", "credentials", "target_url", "workflow", "formats", "scrapeOptions" or LLM config must be provided.' });
     }
 
     const robot = await Robot.findOne({ where: { 'recording_meta.id': id } });
@@ -431,9 +435,38 @@ router.put('/recordings/:id', requireSignIn, async (req: AuthenticatedRequest, r
       return res.status(404).json({ error: 'Robot not found.' });
     }
 
+    // Scrape robots keep their options in recording_meta.scrapeOptions (null or
+    // {} clears them); crawl and search robots in their workflow config, which
+    // is checked below. Unknown option keys are dropped for older frontends.
+    let scrapeOptionsUpdate: { value: any } | undefined;
+    if (hasScrapeOptionsUpdate && robot.recording_meta?.type === 'scrape') {
+      const validated = validateScrapeOptions(req.body.scrapeOptions, { unknownKeys: 'strip' });
+      if (!validated.ok) return res.status(400).json(validationErrorBody(validated));
+      scrapeOptionsUpdate = { value: validated.value };
+    }
+
+    if (targetUrl) {
+      try {
+        await normalizeAndValidateRobotUrl(targetUrl);
+      } catch (err) {
+        return res.status(400).json({ error: `Invalid URL: ${err instanceof Error ? err.message : 'malformed URL'}` });
+      }
+    }
+
     let workflow: any[] = Array.isArray(incomingWorkflow)
       ? JSON.parse(JSON.stringify(incomingWorkflow))
       : (Array.isArray(robot.recording?.workflow) ? [...robot.recording.workflow] : []);
+
+    if (Array.isArray(incomingWorkflow)) {
+      // The wait budget is checked once the limit patches below are applied.
+      const validatedWorkflow = validateWorkflowScrapeOptions(workflow, { unknownKeys: 'strip', skipWaitBudget: true });
+      if (!validatedWorkflow.ok) return res.status(400).json(validationErrorBody(validatedWorkflow));
+      workflow = validatedWorkflow.value;
+      const crawlOptionsError = validateWorkflowCrawlOptions(workflow, false);
+      if (crawlOptionsError) {
+        return res.status(400).json({ error: crawlOptionsError });
+      }
+    }
 
     if (targetUrl) {
       if (robot.recording_meta?.type === 'scrape') {
@@ -522,6 +555,12 @@ router.put('/recordings/:id', requireSignIn, async (req: AuthenticatedRequest, r
       }
     }
 
+    // On the final workflow, after the replacement and every limit patch.
+    if (Array.isArray(incomingWorkflow) || (Array.isArray(limits) && limits.length > 0)) {
+      const waitBudget = checkWorkflowPageWaitBudget(workflow);
+      if (!waitBudget.ok) return res.status(400).json(validationErrorBody(waitBudget));
+    }
+
     let normalizedFormats: OutputFormats[] | undefined;
     
     let searchMode: string | undefined;
@@ -608,6 +647,10 @@ router.put('/recordings/:id', requireSignIn, async (req: AuthenticatedRequest, r
     if (targetUrl) updatedMeta.url = normalizeRobotUrl(targetUrl);
     if (normalizedFormats !== undefined) updatedMeta.formats = normalizedFormats;
     if (compareRuns !== undefined) updatedMeta.compareRuns = compareRuns;
+    if (scrapeOptionsUpdate) {
+      if (scrapeOptionsUpdate.value) updatedMeta.scrapeOptions = scrapeOptionsUpdate.value;
+      else delete updatedMeta.scrapeOptions;
+    }
     if (promptLlmProvider !== undefined) updatedMeta.promptLlmProvider = promptLlmProvider || undefined;
     if (promptLlmModel !== undefined) updatedMeta.promptLlmModel = promptLlmModel || undefined;
     if ('promptLlmApiKey' in req.body) {
@@ -615,8 +658,15 @@ router.put('/recordings/:id', requireSignIn, async (req: AuthenticatedRequest, r
     }
     if (promptLlmBaseUrl !== undefined) updatedMeta.promptLlmBaseUrl = promptLlmBaseUrl || undefined;
 
+    let normalizedWorkflow: any[];
+    try {
+      normalizedWorkflow = normalizeWorkflowUrls(workflow);
+    } catch (err) {
+      return res.status(400).json({ error: `Invalid workflow URL: ${err instanceof Error ? err.message : 'malformed URL'}` });
+    }
+
     const updates: any = {
-      recording: { ...robot.recording, workflow: normalizeWorkflowUrls(workflow) },
+      recording: { ...robot.recording, workflow: normalizedWorkflow },
       recording_meta: updatedMeta,
     };
 
@@ -653,13 +703,17 @@ router.post('/recordings/scrape', requireSignIn, async (req: AuthenticatedReques
       return res.status(400).json({ error: 'The "url" field is required.' });
     }
 
+    const validatedScrapeOptions = validateScrapeOptions(req.body.scrapeOptions, { unknownKeys: 'strip' });
+    if (!validatedScrapeOptions.ok) return res.status(400).json(validationErrorBody(validatedScrapeOptions));
+    const scrapeOptions = validatedScrapeOptions.value;
+
     if (!req.user) {
       return res.status(401).send({ error: 'Unauthorized' });
     }
 
     let normalizedUrl: string;
     try {
-      normalizedUrl = normalizeRobotUrl(url);
+      normalizedUrl = await normalizeAndValidateRobotUrl(url);
     } catch (err) {
       return res.status(400).json({ error:  `Invalid URL: ${err instanceof Error ? err.message : 'malformed URL'}` });
     }
@@ -718,6 +772,7 @@ router.post('/recordings/scrape', requireSignIn, async (req: AuthenticatedReques
         type: 'scrape',
         url: normalizedUrl,
         formats: finalFormats,
+        ...(scrapeOptions ? { scrapeOptions } : {}),
         ...(promptInstructions ? { promptInstructions: String(promptInstructions).substring(0, 1000) } : {}),
         ...(promptLlmProvider ? { promptLlmProvider } : {}),
         ...(promptLlmModel ? { promptLlmModel } : {}),
@@ -773,6 +828,10 @@ router.post('/recordings/llm', requireSignIn, async (req: AuthenticatedRequest, 
     const input = checkAiExtractInput(url, prompt);
     if (!input.ok) {
       return res.status(400).json({ error: input.error });
+    }
+    const urlCheck = await validateNavigationUrl(input.url);
+    if (!urlCheck.safe) {
+      return res.status(400).json({ error: `Invalid URL: ${urlCheck.reason}` });
     }
     const { url: targetUrl, prompt: trimmedPrompt } = input;
 
@@ -929,13 +988,13 @@ router.post('/recordings/:id/duplicate', requireSignIn, async (req: Authenticate
 
     let normalizedTargetUrl: string;
     try {
-      normalizedTargetUrl = normalizeRobotUrl(targetUrl);
+      normalizedTargetUrl = await normalizeAndValidateRobotUrl(targetUrl);
       const parsed = new URL(normalizedTargetUrl);
       if (!['http:', 'https:'].includes(parsed.protocol)) {
         return res.status(400).json({ error: 'The "targetUrl" must use http or https protocol.' });
       }
-    } catch {
-      return res.status(400).json({ error: 'The "targetUrl" must be a valid URL.' });
+    } catch (err) {
+      return res.status(400).json({ error: `Invalid targetUrl: ${err instanceof Error ? err.message : 'must be a valid URL'}` });
     }
 
     const originalRobot = await Robot.findOne({
@@ -1432,8 +1491,9 @@ router.put('/schedule/:id/', requireSignIn, async (req: AuthenticatedRequest, re
 
     // Validate inputs and build the cron expression (shared with the API route)
     let cronExpression: string;
+    let normalizedRunEvery: number;
     try {
-      ({ cronExpression } = buildCronExpression({
+      ({ cronExpression, runEvery: normalizedRunEvery } = buildCronExpression({
         runEvery, runEveryUnit, startFrom, atTimeStart, atTimeEnd, timezone, dayOfMonth,
       }));
     } catch (validationError) {
@@ -1459,7 +1519,7 @@ router.put('/schedule/:id/', requireSignIn, async (req: AuthenticatedRequest, re
 
     await robot.update({
       schedule: {
-        runEvery,
+        runEvery: normalizedRunEvery,
         runEveryUnit,
         startFrom,
         dayOfMonth,
@@ -1929,11 +1989,20 @@ export async function recoverStuckRunningRuns() {
  */
 router.post('/recordings/crawl', requireSignIn, async (req: AuthenticatedRequest, res) => {
   try {
-    const { url, name, crawlConfig, formats, promptLlmProvider, promptLlmModel, promptLlmApiKey, promptLlmBaseUrl } = req.body;
+    const { url, name, formats, promptLlmProvider, promptLlmModel, promptLlmApiKey, promptLlmBaseUrl } = req.body;
 
-    if (!url || !crawlConfig) {
+    if (!url || !req.body.crawlConfig) {
       return res.status(400).json({ error: 'URL and crawl configuration are required.' });
     }
+
+    const scrapeValidated = validateConfigScrapeOptions(req.body.crawlConfig, 'crawlConfig', { unknownKeys: 'strip' });
+    if (!scrapeValidated.ok) return res.status(400).json(validationErrorBody(scrapeValidated));
+
+    const crawlOptions = validateCrawlOptions(scrapeValidated.value, 'crawlConfig', false);
+    if (!crawlOptions.ok) {
+      return res.status(400).json({ error: crawlOptions.error });
+    }
+    const validatedCrawlConfig = crawlOptions.value;
 
     if (!req.user) {
       return res.status(401).send({ error: 'Unauthorized' });
@@ -1941,7 +2010,7 @@ router.post('/recordings/crawl', requireSignIn, async (req: AuthenticatedRequest
 
     let normalizedUrl: string;
     try {
-      normalizedUrl = normalizeRobotUrl(url);
+      normalizedUrl = await normalizeAndValidateRobotUrl(url);
     } catch (err) {
       return res.status(400).json({ error: `Invalid URL: ${err instanceof Error ? err.message : 'malformed URL'}` });
     }
@@ -2006,7 +2075,7 @@ router.post('/recordings/crawl', requireSignIn, async (req: AuthenticatedRequest
               { action: 'flag', args: ['generated'] },
               {
                 action: 'crawl',
-                args: [crawlConfig],
+                args: [validatedCrawlConfig],
                 name: 'Crawl'
               }
             ]
@@ -2049,7 +2118,7 @@ router.post('/recordings/crawl', requireSignIn, async (req: AuthenticatedRequest
       robotName: robotName,
       url: normalizedUrl,
       robotType: 'crawl',
-      crawlConfig: crawlConfig,
+      crawlConfig: validatedCrawlConfig,
       robot_meta: sanitizedCrawl.recording_meta,
       recording: sanitizedCrawl.recording,
     });
@@ -2079,11 +2148,15 @@ router.post('/recordings/crawl', requireSignIn, async (req: AuthenticatedRequest
  */
 router.post('/recordings/search', requireSignIn, async (req: AuthenticatedRequest, res) => {
   try {
-    const { searchConfig, name, formats, promptLlmProvider, promptLlmModel, promptLlmApiKey, promptLlmBaseUrl } = req.body;
+    const { name, formats, promptLlmProvider, promptLlmModel, promptLlmApiKey, promptLlmBaseUrl } = req.body;
 
-    if (!searchConfig || !searchConfig.query) {
+    if (!req.body.searchConfig || !req.body.searchConfig.query) {
       return res.status(400).json({ error: 'Search configuration with query is required.' });
     }
+
+    const validatedSearchConfig = validateConfigScrapeOptions(req.body.searchConfig, 'searchConfig', { unknownKeys: 'strip' });
+    if (!validatedSearchConfig.ok) return res.status(400).json(validationErrorBody(validatedSearchConfig));
+    const searchConfig = validatedSearchConfig.value;
 
     if (!req.user) {
       return res.status(401).send({ error: 'Unauthorized' });
